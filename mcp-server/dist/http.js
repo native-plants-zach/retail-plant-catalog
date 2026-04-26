@@ -1,6 +1,6 @@
 /**
  * PlantAgents MCP over streamable HTTP (MCP spec) — for Render, Claude Managed Agents, etc.
- * Env: PLANTAGENTS_API_URL, PLANTAGENTS_BEARER_TOKEN; PORT; optional MCP_ALLOWED_HOSTS, MCP_HTTP_BEARER.
+ * Env: PLANTAGENTS_API_URL, PLANTAGENTS_BEARER_TOKEN, MCP_HTTP_BEARER (required); PORT; optional MCP_ALLOWED_HOSTS.
  */
 import { randomUUID } from "node:crypto";
 import express from "express";
@@ -34,14 +34,14 @@ function jsonRpcError(res, status, message) {
         id: null,
     });
 }
+const mcpHttpBearer = process.env.MCP_HTTP_BEARER?.trim();
+if (!mcpHttpBearer) {
+    console.error("MCP_HTTP_BEARER is required for the HTTP MCP server. Set it to a long random secret (e.g. openssl rand -base64 32).");
+    process.exit(1);
+}
 function inboundBearerAuth(req, res, next) {
-    const secret = process.env.MCP_HTTP_BEARER?.trim();
-    if (!secret) {
-        next();
-        return;
-    }
     const auth = req.headers.authorization;
-    if (auth !== `Bearer ${secret}`) {
+    if (auth !== `Bearer ${mcpHttpBearer}`) {
         res.status(401).json({ error: "Unauthorized" });
         return;
     }
