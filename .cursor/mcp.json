@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "retail-plant-catalog-http": {
+      "url": "https://retail-plant-catalog-mcp.onrender.com/mcp",
+      "headers": {
+        "Authorization": "Bearer REPLACE_WITH_LOCAL_SECRET"
+      }
+    }
+  }
+}
