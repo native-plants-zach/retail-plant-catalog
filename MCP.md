@@ -40,6 +40,26 @@ The PlantAgents MCP (Model Context Protocol) server exposes plants, vendors, cra
 
 4. **Restart Cursor** (or reload the window) so it picks up the new MCP config.
 
+## Hosted MCP (Render, Claude Managed Agents)
+
+The same tools are available over **MCP streamable HTTP** for public URLs (e.g. [Claude Managed Agents MCP connector](https://platform.claude.com/docs/en/managed-agents/mcp-connector), which requires streamable HTTP).
+
+1. From `mcp-server/`: `npm install && npm run build`.
+2. Start the HTTP entrypoint: `npm run start:http` (or `node dist/http.js`). Listens on `PORT` (default `8787` for local tests).
+3. **Endpoints:** `GET /health` (health check), **`/mcp`** — `POST` (initialize + JSON-RPC), `GET` (SSE, with `Mcp-Session-Id`), `DELETE` (end session).
+
+**Environment variables**
+
+| Variable | Description |
+|----------|-------------|
+| `PLANTAGENTS_API_URL` | Same as stdio mode (e.g. `https://app.plantagents.org`). |
+| `PLANTAGENTS_BEARER_TOKEN` | Bearer token sent to the PlantAgents web API. |
+| `PORT` | HTTP port (Render sets this automatically). |
+| `MCP_ALLOWED_HOSTS` | Optional comma-separated `Host` values for DNS rebinding protection (e.g. `yourservice.onrender.com`). Recommended in production on Render. |
+| `MCP_HTTP_BEARER` | Optional shared secret: clients must send `Authorization: Bearer <value>` to `/mcp`. Use with a managed-agent vault or other client config; do not commit the value. |
+
+**Render (example):** Web service with root directory `mcp-server`, build `npm ci && npm run build`, start `node dist/http.js`. Register the agent MCP URL as `https://<your-service>.onrender.com/mcp`.
+
 ## Bearer token generation
 
 The MCP server calls the web API with **Bearer token** authentication. You must use an API key that the API recognizes.
