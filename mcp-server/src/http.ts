@@ -1,16 +1,37 @@
 /**
- * PlantAgents MCP over streamable HTTP (MCP spec) — for Render, Claude Managed Agents, etc.
- * Env: PLANTAGENTS_API_URL, PLANTAGENTS_BEARER_TOKEN, MCP_HTTP_BEARER (required); PORT; optional MCP_ALLOWED_HOSTS.
+ * PlantAgents MCP over streamable HTTP (MCP spec) — for Render, ChatGPT, Claude Desktop, etc.
+ *
+ * Auth modes (inbound /mcp):
+ * - OAuth (recommended): set OAUTH_RESOURCE_SERVER_URL + OAUTH_AUTHORIZATION_SERVER_URL (Auth0).
+ * - Static bearer (legacy): set MCP_HTTP_BEARER only.
+ * - Both: JWT from Auth0 or MCP_HTTP_BEARER accepted.
  */
 import { randomUUID } from "node:crypto";
+import type { IncomingMessage } from "node:http";
 import express from "express";
 import type { Request, Response, NextFunction } from "express";
+import { auth } from "express-oauth2-jwt-bearer";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { StreamableHTTPServerTransportOptions } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import { createPlantAgentsMcpServer } from "./createServer.js";
+import {
+  loadOAuthConfig,
+  protectedResourceMetadataDocument,
+  wwwAuthenticateChallenge,
+  type OAuthConfig,
+} from "./oauthConfig.js";
 
 const transports = new Map<string, StreamableHTTPServerTransport>();
+const oauthConfig = loadOAuthConfig();
+const mcpHttpBearer = process.env.MCP_HTTP_BEARER?.trim();
+
+if (!oauthConfig && !mcpHttpBearer) {
+  console.error(
+    "HTTP MCP requires OAuth or MCP_HTTP_BEARER. Set OAUTH_RESOURCE_SERVER_URL + OAUTH_AUTHORIZATION_SERVER_URL (Auth0), and/or MCP_HTTP_BEARER."
+  );
+  process.exit(1);
+}
 
 function streamableTransportOptions(): StreamableHTTPServerTransportOptions {
   const hosts = process.env.MCP_ALLOWED_HOSTS?.split(",").map((s) => s.trim()).filter(Boolean);
@@ -40,30 +61,83 @@ function jsonRpcError(res: Response, status: number, message: string) {
   });
 }
 
-const mcpHttpBearer = process.env.MCP_HTTP_BEARER?.trim();
-if (!mcpHttpBearer) {
-  console.error("MCP_HTTP_BEARER is required for the HTTP MCP server. Set it to a long random secret (e.g. openssl rand -base64 32).");
-  process.exit(1);
+function sendUnauthorized(res: Response, description: string) {
+  if (oauthConfig) {
+    res.setHeader("WWW-Authenticate", wwwAuthenticateChallenge(oauthConfig, description));
+  }
+  res.status(401).json({ error: "Unauthorized", error_description: description });
 }
 
-function inboundBearerAuth(req: Request, res: Response, next: NextFunction) {
-  const auth = req.headers.authorization;
-  if (auth !== `Bearer ${mcpHttpBearer}`) {
-    res.status(401).json({ error: "Unauthorized" });
-    return;
+function registerProtectedResourceRoutes(app: express.Express, config: OAuthConfig) {
+  const serveMetadata = (_req: Request, res: Response) => {
+    res.json(protectedResourceMetadataDocument(config));
+  };
+
+  app.options(config.protectedResourceMetadataPath, (_req, res) => {
+    res.status(204).end();
+  });
+  app.get(config.protectedResourceMetadataPath, serveMetadata);
+
+  // Some clients probe the root well-known path when the resource path is /mcp
+  if (config.protectedResourceMetadataPath !== "/.well-known/oauth-protected-resource") {
+    app.options("/.well-known/oauth-protected-resource", (_req, res) => {
+      res.status(204).end();
+    });
+    app.get("/.well-known/oauth-protected-resource", serveMetadata);
   }
-  next();
+}
+
+function asMcpRequest(req: Request): IncomingMessage {
+  return req as unknown as IncomingMessage;
+}
+
+function inboundAuth(oauth: OAuthConfig | null, staticBearer: string | undefined) {
+  const jwtCheck = oauth
+    ? auth({
+        audience: oauth.audience,
+        issuerBaseURL: oauth.issuerBaseUrl,
+        tokenSigningAlg: "RS256",
+      })
+    : null;
+
+  return (req: Request, res: Response, next: NextFunction) => {
+    const header = req.headers.authorization;
+    if (staticBearer && header === `Bearer ${staticBearer}`) {
+      next();
+      return;
+    }
+    if (!jwtCheck) {
+      sendUnauthorized(res, "No access token was provided");
+      return;
+    }
+    jwtCheck(req, res, (err?: unknown) => {
+      if (err) {
+        const message =
+          err && typeof err === "object" && "message" in err && typeof err.message === "string"
+            ? err.message
+            : "Invalid or expired access token";
+        sendUnauthorized(res, message);
+        return;
+      }
+      next();
+    });
+  };
 }
 
 const app = express();
 app.disable("x-powered-by");
 
+if (oauthConfig) {
+  registerProtectedResourceRoutes(app, oauthConfig);
+  console.error(`OAuth protected resource metadata: ${oauthConfig.protectedResourceMetadataUrl}`);
+}
+
 app.get("/health", (_req, res) => {
-  res.status(200).json({ ok: true });
+  res.status(200).json({ ok: true, oauth: Boolean(oauthConfig) });
 });
 
 app.use("/mcp", express.json({ limit: "4mb" }));
-app.all("/mcp", inboundBearerAuth, async (req: Request, res: Response) => {
+app.all("/mcp", inboundAuth(oauthConfig, mcpHttpBearer), async (req: Request, res: Response) => {
   const method = req.method;
 
   if (method === "POST") {
@@ -71,7 +145,7 @@ app.all("/mcp", inboundBearerAuth, async (req: Request, res: Response) => {
 
     try {
       if (sessionHeader && transports.has(sessionHeader)) {
-        await transports.get(sessionHeader)!.handleRequest(req, res, req.body);
+        await transports.get(sessionHeader)!.handleRequest(asMcpRequest(req), res, req.body);
         return;
       }
 
@@ -89,7 +163,7 @@ app.all("/mcp", inboundBearerAuth, async (req: Request, res: Response) => {
           await mcp.close().catch(() => undefined);
         };
         await mcp.connect(transport);
-        await transport.handleRequest(req, res, req.body);
+        await transport.handleRequest(asMcpRequest(req), res, req.body);
         return;
       }
 
@@ -108,7 +182,7 @@ app.all("/mcp", inboundBearerAuth, async (req: Request, res: Response) => {
       return;
     }
     try {
-      await transports.get(sessionHeader)!.handleRequest(req, res);
+      await transports.get(sessionHeader)!.handleRequest(asMcpRequest(req), res);
     } catch (e) {
       console.error(`MCP ${method} error`, e);
       jsonRpcError(res, 500, e instanceof Error ? e.message : "Internal server error");
@@ -122,5 +196,6 @@ app.all("/mcp", inboundBearerAuth, async (req: Request, res: Response) => {
 
 const port = Number(process.env.PORT) || 8787;
 app.listen(port, "0.0.0.0", () => {
-  console.error(`PlantAgents MCP streamable HTTP listening on 0.0.0.0:${port} (path /mcp)`);
+  const modes = [oauthConfig ? "oauth" : null, mcpHttpBearer ? "static-bearer" : null].filter(Boolean).join(", ");
+  console.error(`PlantAgents MCP HTTP on 0.0.0.0:${port} (/mcp) auth: ${modes}`);
 });

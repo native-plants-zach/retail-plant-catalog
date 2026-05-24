@@ -40,26 +40,45 @@ The PlantAgents MCP (Model Context Protocol) server exposes plants, vendors, cra
 
 4. **Restart Cursor** (or reload the window) so it picks up the new MCP config.
 
-## Hosted MCP (Render, Claude Managed Agents)
+## Hosted MCP (Render, ChatGPT, Claude Desktop)
 
-The same tools are available over **MCP streamable HTTP** for public URLs (e.g. [Claude Managed Agents MCP connector](https://platform.claude.com/docs/en/managed-agents/mcp-connector), which requires streamable HTTP).
+The same tools are available over **MCP streamable HTTP** at **`/mcp`**.
 
-1. From `mcp-server/`: `npm install && npm run build`.
-2. Set **`MCP_HTTP_BEARER`** to a long random secret (required). Example: `openssl rand -base64 32` or `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`.
-3. Start the HTTP entrypoint: `npm run start:http` (or `node dist/http.js`). Listens on `PORT` (default `8787` for local tests). Every **`/mcp`** request must include `Authorization: Bearer <MCP_HTTP_BEARER>`. **`GET /health`** stays unauthenticated for load balancers.
-4. **Endpoints:** `GET /health` (health check), **`/mcp`** — `POST` (initialize + JSON-RPC), `GET` (SSE, with `Mcp-Session-Id`), `DELETE` (end session).
+### OAuth (ChatGPT Apps SDK, Claude Desktop) — recommended
 
-**Environment variables**
+1. In **Auth0**: create an **API** whose identifier is your MCP URL (e.g. `https://retail-plant-catalog-mcp.onrender.com/mcp`). Create a **Regular Web Application** for ChatGPT (User-Defined OAuth Client). Add callback `https://chatgpt.com/connector_platform_oauth_redirect`.
+2. On **Render**, set:
+   - `OAUTH_RESOURCE_SERVER_URL` = `https://<your-service>.onrender.com/mcp`
+   - `OAUTH_AUTHORIZATION_SERVER_URL` = `https://<tenant>.us.auth0.com`
+   - `PLANTAGENTS_API_URL`, `PLANTAGENTS_BEARER_TOKEN` (service account API key for the .NET API)
+   - `MCP_ALLOWED_HOSTS` = `<your-service>.onrender.com`
+3. Deploy from `mcp-server/` (`npm ci && npm run build`, start `node dist/http.js`).
+4. ChatGPT discovers OAuth via **`GET /.well-known/oauth-protected-resource/mcp`** and validates **RS256** access tokens (same as Auth0’s API quickstart).
 
 | Variable | Description |
 |----------|-------------|
-| `PLANTAGENTS_API_URL` | Same as stdio mode (e.g. `https://app.plantagents.org`). |
-| `PLANTAGENTS_BEARER_TOKEN` | Bearer token sent to the PlantAgents web API. |
-| `MCP_HTTP_BEARER` | **Required** for `start:http`. Inbound secret: clients must send `Authorization: Bearer <value>` on all `/mcp` requests. Use the same value in an Anthropic managed-agent vault (`static_bearer` for your MCP URL). Do not commit. |
-| `PORT` | HTTP port (Render sets this automatically). |
-| `MCP_ALLOWED_HOSTS` | Optional comma-separated `Host` values for DNS rebinding protection (e.g. `yourservice.onrender.com`). Recommended in production on Render. |
+| `OAUTH_RESOURCE_SERVER_URL` | Public MCP resource URL (must match Auth0 API identifier). |
+| `OAUTH_AUTHORIZATION_SERVER_URL` | Auth0 tenant URL (no trailing slash), e.g. `https://retail-plant-catalog.us.auth0.com`. |
+| `OAUTH_AUDIENCE` | Optional; defaults to resource URL. |
+| `OAUTH_ISSUER_BASE_URL` | Optional; defaults to authorization server + `/`. |
+| `OAUTH_SCOPES_SUPPORTED` | Optional comma-separated scopes in metadata (match Auth0 API permissions). |
 
-**Render (example):** Web service with root directory `mcp-server`, build `npm ci && npm run build`, start `node dist/http.js`. Register the agent MCP URL as `https://<your-service>.onrender.com/mcp`.
+### Static bearer (legacy / Anthropic managed agents)
+
+Set **`MCP_HTTP_BEARER`** only (no OAuth env vars). Clients send `Authorization: Bearer <MCP_HTTP_BEARER>` on every `/mcp` request.
+
+You may set **both** OAuth and `MCP_HTTP_BEARER` (JWT or static secret accepted).
+
+**Endpoints:** `GET /health`, `GET /.well-known/oauth-protected-resource/mcp` (when OAuth enabled), **`/mcp`** — POST / GET / DELETE.
+
+| Variable | Description |
+|----------|-------------|
+| `PLANTAGENTS_API_URL` | PlantAgents web API base URL. |
+| `PLANTAGENTS_BEARER_TOKEN` | API key for outbound calls to the web API. |
+| `PORT` | HTTP port (Render sets automatically). |
+| `MCP_ALLOWED_HOSTS` | Recommended on Render (e.g. `retail-plant-catalog-mcp.onrender.com`). |
+
+**Render:** root directory `mcp-server`, build `npm ci && npm run build`, start `node dist/http.js`. MCP URL: `https://<your-service>.onrender.com/mcp`.
 
 ## Bearer token generation
 
